@@ -34,13 +34,19 @@ THRESHOLD_PCT = float(os.environ.get("USAGE_THRESHOLD_PCT", "90"))
 
 def get_budget() -> int | None:
     env = os.environ.get("USAGE_BUDGET_TOKENS")
-    if env and env.isdigit():
+    if env and env.isdigit() and int(env) > 0:
         return int(env)
     if BUDGET_FILE.exists():
         txt = BUDGET_FILE.read_text().strip()
-        if txt.isdigit():
+        if txt.isdigit() and int(txt) > 0:
             return int(txt)
     return None  # uncalibrated → fail open
+
+
+def _tok(usage: dict, key: str) -> int:
+    """Token count for key; missing, null or non-numeric values count as 0."""
+    val = usage.get(key)
+    return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
 def windowed_usage(window_h: float) -> tuple[int, datetime | None]:
@@ -69,25 +75,31 @@ def windowed_usage(window_h: float) -> tuple[int, datetime | None]:
                         o = json.loads(line)
                     except json.JSONDecodeError:
                         continue
-                    if o.get("type") != "assistant":
+                    if not isinstance(o, dict) or o.get("type") != "assistant":
                         continue
                     ts_str = o.get("timestamp")
                     if not ts_str:
                         continue
                     try:
                         ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    except ValueError:
+                    except (ValueError, AttributeError):
                         continue
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=timezone.utc)
                     if ts < cutoff:
                         continue
-                    usage = (o.get("message") or {}).get("usage")
+                    message = o.get("message")
+                    usage = message.get("usage") if isinstance(message, dict) else None
                     if not isinstance(usage, dict):
                         continue
-                    total += (
-                        usage.get("input_tokens", 0)
-                        + usage.get("cache_creation_input_tokens", 0)
-                        + usage.get("cache_read_input_tokens", 0)
-                        + usage.get("output_tokens", 0)
+                    total += sum(
+                        _tok(usage, k)
+                        for k in (
+                            "input_tokens",
+                            "cache_creation_input_tokens",
+                            "cache_read_input_tokens",
+                            "output_tokens",
+                        )
                     )
                     if oldest is None or ts < oldest:
                         oldest = ts

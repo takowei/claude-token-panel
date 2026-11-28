@@ -38,6 +38,25 @@ def get_week_start() -> datetime:
     return week_start_taipei.astimezone(timezone.utc)
 
 
+def parse_timestamp(ts_str: object) -> Optional[datetime]:
+    """Parse an ISO timestamp into an aware UTC datetime; naive input is taken as UTC."""
+    if not isinstance(ts_str, str) or not ts_str:
+        return None
+    try:
+        ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts
+
+
+def _tok(usage: dict, key: str) -> int:
+    """Token count for key; missing, null or non-numeric values count as 0."""
+    val = usage.get(key)
+    return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+
 def slug_to_project_name(slug: str) -> str:
     """Convert project slug like -home-tako-workspace-foo to foo."""
     prefix = "-home-tako-workspace-"
@@ -67,10 +86,16 @@ def color_for_total(total: int) -> str:
     return "red"
 
 
-def parse_session(filepath: Path, project_slug: str) -> Optional[dict]:
+def parse_session(
+    filepath: Path, project_slug: str, week_start: Optional[datetime] = None
+) -> Optional[dict]:
     """Parse a single JSONL session file and return aggregated session data."""
+    if week_start is None:
+        week_start = get_week_start()
     input_tokens = 0
     output_tokens = 0
+    week_input = 0
+    week_output = 0
     timestamp: Optional[datetime] = None
     project_name: Optional[str] = None
 
@@ -84,19 +109,15 @@ def parse_session(filepath: Path, project_slug: str) -> Optional[dict]:
                     obj = json.loads(raw_line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(obj, dict):
+                    continue
 
                 msg_type = obj.get("type")
 
                 # Collect timestamp from the first message that has one
                 if timestamp is None:
                     ts_str = obj.get("timestamp")
-                    if ts_str:
-                        try:
-                            timestamp = datetime.fromisoformat(
-                                ts_str.replace("Z", "+00:00")
-                            )
-                        except ValueError:
-                            pass
+                    timestamp = parse_timestamp(ts_str)
 
                 # Collect project name from user message cwd
                 if project_name is None and msg_type == "user":
@@ -111,12 +132,19 @@ def parse_session(filepath: Path, project_slug: str) -> Optional[dict]:
                     usage = message.get("usage")
                     if not isinstance(usage, dict):
                         continue
-                    input_tokens += (
-                        usage.get("input_tokens", 0)
-                        + usage.get("cache_creation_input_tokens", 0)
-                        + usage.get("cache_read_input_tokens", 0)
+                    msg_in = (
+                        _tok(usage, "input_tokens")
+                        + _tok(usage, "cache_creation_input_tokens")
+                        + _tok(usage, "cache_read_input_tokens")
                     )
-                    output_tokens += usage.get("output_tokens", 0)
+                    msg_out = _tok(usage, "output_tokens")
+                    input_tokens += msg_in
+                    output_tokens += msg_out
+                    # week_total is counted per message, not per session start
+                    msg_ts = parse_timestamp(obj.get("timestamp"))
+                    if msg_ts is not None and msg_ts >= week_start:
+                        week_input += msg_in
+                        week_output += msg_out
 
     except OSError:
         return None
@@ -138,11 +166,13 @@ def parse_session(filepath: Path, project_slug: str) -> Optional[dict]:
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "total_tokens": total,
+        "week_input_tokens": week_input,
+        "week_output_tokens": week_output,
         "color": color_for_total(total),
     }
 
 
-def load_all_sessions() -> list[dict]:
+def load_all_sessions(week_start: Optional[datetime] = None) -> list[dict]:
     """Scan all project directories and return parsed session list."""
     sessions = []
     if not PROJECTS_DIR.exists():
@@ -153,7 +183,7 @@ def load_all_sessions() -> list[dict]:
             continue
         slug = project_dir.name
         for jsonl_file in project_dir.glob("*.jsonl"):
-            result = parse_session(jsonl_file, slug)
+            result = parse_session(jsonl_file, slug, week_start)
             if result is not None:
                 sessions.append(result)
 
@@ -169,7 +199,7 @@ async def serve_index():
 @app.get("/api/sessions")
 async def get_sessions():
     week_start_utc = get_week_start()
-    all_sessions = load_all_sessions()
+    all_sessions = load_all_sessions(week_start_utc)
 
     # Sort by timestamp descending (newest first); sessions without timestamp go last
     def sort_key(s):
@@ -184,16 +214,8 @@ async def get_sessions():
     week_input = 0
     week_output = 0
     for s in all_sessions:
-        ts_str = s.get("timestamp")
-        if ts_str is None:
-            continue
-        try:
-            ts = datetime.fromisoformat(ts_str)
-        except ValueError:
-            continue
-        if ts >= week_start_utc:
-            week_input += s["input_tokens"]
-            week_output += s["output_tokens"]
+        week_input += s.get("week_input_tokens", 0)
+        week_output += s.get("week_output_tokens", 0)
 
     week_total = week_input + week_output
     week_pct = round(week_total / WEEK_LIMIT * 100, 1) if WEEK_LIMIT else 0

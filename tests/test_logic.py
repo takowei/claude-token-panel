@@ -337,6 +337,8 @@ def test_api_sessions_week_total_counts_recent():
             "input_tokens": 1000,
             "output_tokens": 500,
             "total_tokens": 1500,
+            "week_input_tokens": 1000,
+            "week_output_tokens": 500,
             "color": "green",
         }
     ]
@@ -495,3 +497,140 @@ def test_usage_guard_reset_at_populated_when_oldest_set(tmp_path: Path):
     assert st["window_resets_at"] is not None
     expected_reset = oldest + timedelta(hours=5)
     assert st["window_resets_at"] == expected_reset.isoformat()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for review findings (2026-11-28)
+# ---------------------------------------------------------------------------
+
+
+def test_parse_timestamp_naive_becomes_utc():
+    from main import parse_timestamp
+
+    ts = parse_timestamp("2026-06-20T10:00:00")
+    assert ts is not None and ts.tzinfo is not None
+    assert ts.utcoffset() == timedelta(0)
+
+
+def test_parse_timestamp_rejects_non_string():
+    from main import parse_timestamp
+
+    assert parse_timestamp(None) is None
+    assert parse_timestamp(123) is None
+    assert parse_timestamp("garbage") is None
+
+
+def test_parse_session_survives_non_dict_lines_and_null_tokens(tmp_path: Path):
+    from main import parse_session
+
+    f = tmp_path / "s.jsonl"
+    f.write_text(
+        "[]\nnull\n42\n"
+        + _make_jsonl(
+            {
+                "type": "assistant",
+                "timestamp": "2026-06-20T10:00:00",
+                "message": {
+                    "usage": {
+                        "input_tokens": 10,
+                        "cache_creation_input_tokens": None,
+                        "output_tokens": 5,
+                    }
+                },
+            }
+        )
+    )
+    res = parse_session(f, "-slug")
+    assert res is not None
+    assert res["total_tokens"] == 15
+
+
+def test_parse_session_week_tokens_counted_per_message(tmp_path: Path):
+    """A session opened before week start still counts its post-reset messages."""
+    from main import parse_session
+
+    week_start = datetime(2026, 6, 15, 3, 0, tzinfo=timezone.utc)
+    f = tmp_path / "s.jsonl"
+
+    def msg(ts: str, n: int) -> dict:
+        return {
+            "type": "assistant",
+            "timestamp": ts,
+            "message": {"usage": {"input_tokens": n, "output_tokens": 0}},
+        }
+
+    f.write_text(
+        _make_jsonl(
+            msg("2026-06-14T10:00:00Z", 100),
+            msg("2026-06-15T05:00:00Z", 500),
+        )
+    )
+    res = parse_session(f, "-slug", week_start)
+    assert res is not None
+    assert res["total_tokens"] == 600
+    assert res["week_input_tokens"] == 500
+
+
+def test_api_week_total_sums_per_message_fields():
+    import main as m
+    from fastapi.testclient import TestClient
+
+    fake = [
+        {
+            "session_id": "old-start",
+            "project": "p",
+            "timestamp": "2020-01-01T00:00:00+00:00",
+            "input_tokens": 1000,
+            "output_tokens": 0,
+            "total_tokens": 1000,
+            "week_input_tokens": 300,
+            "week_output_tokens": 20,
+            "color": "green",
+        }
+    ]
+    with patch.object(m, "load_all_sessions", return_value=fake):
+        body = TestClient(m.app).get("/api/sessions").json()
+    assert body["week_total"] == {"input": 300, "output": 20, "total": 320}
+
+
+def _write_guard_log(tmp_path: Path, *entries: object) -> Path:
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "a.jsonl").write_text("\n".join(json.dumps(e) for e in entries) + "\n")
+    return tmp_path
+
+
+def test_usage_guard_windowed_usage_robust_to_bad_records(tmp_path: Path):
+    import usage_guard
+
+    now = datetime.now(timezone.utc)
+    naive = now.replace(tzinfo=None).isoformat()
+    root = _write_guard_log(
+        tmp_path,
+        [],
+        None,
+        {
+            "type": "assistant",
+            "timestamp": naive,
+            "message": {"usage": {"input_tokens": 7, "cache_read_input_tokens": None}},
+        },
+    )
+    with patch.object(usage_guard, "PROJECTS_DIR", root):
+        total, oldest = usage_guard.windowed_usage(5)
+    assert total == 7
+    assert oldest is not None
+
+
+def test_usage_guard_zero_budget_is_uncalibrated(tmp_path: Path):
+    import usage_guard
+
+    env_clean = {k: v for k, v in os.environ.items() if k != "USAGE_BUDGET_TOKENS"}
+    budget = tmp_path / "budget.txt"
+    budget.write_text("0")
+    with (
+        patch.dict(os.environ, env_clean, clear=True),
+        patch.object(usage_guard, "BUDGET_FILE", budget),
+    ):
+        assert usage_guard.get_budget() is None
+        with patch.dict(os.environ, {"USAGE_BUDGET_TOKENS": "0"}):
+            assert usage_guard.get_budget() is None

@@ -348,6 +348,14 @@
         return `${mm}/${dd} ${hh}:${min}`;
       }
 
+      function escapeHtml(v) {
+        return String(v ?? "").replace(
+          /[&<>"']/g,
+          (c) =>
+            ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+        );
+      }
+
       function fmt(n) {
         return n == null ? "—" : n.toLocaleString();
       }
@@ -359,10 +367,13 @@
         const taipeiNow = new Date(taipeiNowMs);
         // day 0=Sun,1=Mon,...,6=Sat in UTC (representing Taipei)
         const day = taipeiNow.getUTCDay(); // 0=Sun
-        const daysUntilMonday = day === 1 ? 7 : (8 - day) % 7;
+        const daysUntilMonday = (8 - day) % 7; // Monday => 0 (today, if 11:00 not passed)
         const nextMonday = new Date(taipeiNowMs);
         nextMonday.setUTCDate(nextMonday.getUTCDate() + daysUntilMonday);
         nextMonday.setUTCHours(11, 0, 0, 0);
+        if (nextMonday.getTime() <= taipeiNowMs) {
+          nextMonday.setUTCDate(nextMonday.getUTCDate() + 7);
+        }
         // nextMonday is in Taipei time expressed as UTC struct — convert back
         const nextResetUtcMs = nextMonday.getTime() - TAIPEI_OFFSET_MS;
         return nextResetUtcMs - now.getTime();
@@ -399,14 +410,14 @@
           .map(
             (s) => `
         <tr>
-          <td class="time-cell">${toTaipei(s.timestamp)}</td>
-          <td><span class="project-name" title="${s.project}">${s.project}</span></td>
+          <td class="time-cell">${escapeHtml(toTaipei(s.timestamp))}</td>
+          <td><span class="project-name" title="${escapeHtml(s.project)}">${escapeHtml(s.project)}</span></td>
           <td class="right">${fmt(s.input_tokens)}</td>
           <td class="right">${fmt(s.output_tokens)}</td>
           <td>
             <div class="total-cell">
               <span class="total-num">${fmt(s.total_tokens)}</span>
-              <div class="color-bar ${s.color}"></div>
+              <div class="color-bar ${escapeHtml(s.color)}"></div>
             </div>
           </td>
         </tr>
@@ -453,7 +464,7 @@
             `上次更新 ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
         } catch (e) {
           document.getElementById("table-body").innerHTML =
-            `<tr><td colspan="5" class="error-msg">載入失敗：${e.message}</td></tr>`;
+            `<tr><td colspan="5" class="error-msg">載入失敗：${escapeHtml(e.message)}</td></tr>`;
         }
       }
 

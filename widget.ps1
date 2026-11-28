@@ -163,7 +163,9 @@ function Get-TokenUsage {
                 $tsStr = $obj.timestamp; if (-not $tsStr) { continue }
                 $ts = [DateTime]::Parse($tsStr, $null,
                       [System.Globalization.DateTimeStyles]::RoundtripKind)
-                if ($ts.Kind -ne [DateTimeKind]::Utc) {
+                if ($ts.Kind -eq [DateTimeKind]::Local) {
+                    $ts = $ts.ToUniversalTime()
+                } elseif ($ts.Kind -eq [DateTimeKind]::Unspecified) {
                     $ts = [DateTime]::SpecifyKind($ts, [DateTimeKind]::Utc)
                 }
                 $u = $obj.message.usage; if (-not $u) { continue }
@@ -243,7 +245,7 @@ function Refresh-Display {
         $h5Diff    = $h5ResetAt - $nowUtc
         if ($h5Diff.TotalSeconds -gt 0) {
             $window.FindName("H5ResetLabel").Text = "5h rolls off in {0}h {1}m" -f `
-                [int]$h5Diff.TotalHours, $h5Diff.Minutes
+                [int][Math]::Floor($h5Diff.TotalHours), $h5Diff.Minutes
         } else {
             $window.FindName("H5ResetLabel").Text = "5h window clearing..."
         }
@@ -253,12 +255,12 @@ function Refresh-Display {
 
     # Weekly reset: next Monday 03:00 UTC (= 11:00 Taipei)
     $dow       = [int]$nowUtc.DayOfWeek
-    $daysToMon = if ($dow -eq 1) { 7 } else { (8 - $dow) % 7 }
+    $daysToMon = (8 - $dow) % 7
     $nextReset = $nowUtc.Date.AddDays($daysToMon).AddHours(3)
     if ($nextReset -le $nowUtc) { $nextReset = $nextReset.AddDays(7) }
     $diff      = $nextReset - $nowUtc
     $window.FindName("ResetLabel").Text = "Wk resets in {0}d {1}h {2}m" -f `
-        [int]$diff.TotalDays, $diff.Hours, $diff.Minutes
+        $diff.Days, $diff.Hours, $diff.Minutes
 
     $taipeiNow = $nowUtc.AddHours(8)
     $window.FindName("UpdatedLabel").Text = "Updated " + $taipeiNow.ToString("HH:mm:ss")

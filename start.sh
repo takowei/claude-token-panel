@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -e
 
-PYLIB="${TMPDIR:-/tmp}/pylib-token-panel"
+# Per-user venv (not a shared, predictable /tmp path another account could pre-seed).
+VENV="${XDG_DATA_HOME:-$HOME/.local/share}/claude-token-panel/venv"
 
-if [ ! -d "$PYLIB" ]; then
-  echo "Installing fastapi + uvicorn to $PYLIB ..."
-  python3 /usr/share/python-wheels/pip-22.0.2-py3-none-any.whl/pip \
-    install fastapi uvicorn --target "$PYLIB" -q
+if [ ! -x "$VENV/bin/python" ]; then
+  echo "Creating venv and installing fastapi + uvicorn in $VENV ..."
+  mkdir -p "$(dirname "$VENV")"
+  python3 -m venv "$VENV"
+  "$VENV/bin/python" -m pip install -q fastapi uvicorn
 fi
 
 echo "Starting Claude Token Panel on http://127.0.0.1:8765 ..."
-PYTHONPATH="$PYLIB" exec python3 "$(dirname "$0")/main.py"
+exec "$VENV/bin/python" "$(dirname "$0")/main.py"
