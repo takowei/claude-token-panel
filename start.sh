@@ -9,5 +9,5 @@ if [ ! -d "$PYLIB" ]; then
     install fastapi uvicorn --target "$PYLIB" -q
 fi
 
-echo "Starting Claude Token Panel on http://0.0.0.0:8765 ..."
+echo "Starting Claude Token Panel on http://127.0.0.1:8765 ..."
 PYTHONPATH="$PYLIB" exec python3 "$(dirname "$0")/main.py"

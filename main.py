@@ -13,7 +13,7 @@ app = FastAPI(title="Claude Token Panel")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://127.0.0.1:8765", "http://localhost:8765"],
     allow_methods=["GET"],
     allow_headers=["*"],
 )
@@ -216,4 +216,4 @@ async def get_sessions():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8765)
+    uvicorn.run(app, host="127.0.0.1", port=8765)
